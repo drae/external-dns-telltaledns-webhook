@@ -79,7 +79,7 @@ start_webhook() {
 
 sync() {
   docker run --rm --network "container:$id-webhook" "$EXTERNAL_DNS_IMAGE" --once --source=connector \
-    --connector-source-server=127.0.0.1:9999 --provider=webhook --registry=txt --txt-owner-id=e2e --txt-prefix=k8s. \
+    --connector-source-server=127.0.0.1:9999 --provider=webhook --registry=txt --txt-owner-id=e2e --txt-prefix='k8s.%{record_type}.' \
     --txt-wildcard-replacement=any --policy=sync --managed-record-types=A --managed-record-types=AAAA \
     --managed-record-types=CNAME --managed-record-types=MX --managed-record-types=SRV >"$work/sync.log" 2>&1 ||
     { cat "$work/sync.log"; fail "ExternalDNS failed"; }
@@ -116,6 +116,7 @@ fi
 
 cat >"$work/endpoints.json" <<'JSON'
 [
+  {"dnsName": "example.com", "recordType": "A", "targets": ["192.0.2.77"]},
   {"dnsName": "app.example.com", "recordType": "A", "targets": ["192.0.2.1", "192.0.2.2"]},
   {"dnsName": "app.example.com", "recordType": "AAAA", "targets": ["2001:DB8::1"]},
   {"dnsName": "alias.example.com", "recordType": "CNAME", "targets": ["ingress.example.com"]},
@@ -146,6 +147,7 @@ expect mail.example.com "MX 10 mx.example.com"
 expect _sip._udp.example.com "SRV 0 5 5060 pbx.example.com."
 expect fixed.example.com "A 192.0.2.99"
 expect outside.example.org ""
+expect example.com "A 192.0.2.77"
 
 before=$(version)
 sync
@@ -157,7 +159,7 @@ lookup alias.example.com A | grep -q 192.0.2.31 || fail "alias.example.com doesn
 pass "a CNAME to another local name resolves"
 lookup x.wild.example.com A | grep -q 192.0.2.3 || fail "the wildcard doesn't answer"
 pass "a wildcard answers"
-lookup k8s.a-app.example.com TXT | grep -q 'text = "heritage=external-dns,' || fail "the ownership record isn't clean text: $(lookup k8s.a-app.example.com TXT)"
+lookup k8s.a.app.example.com TXT | grep -q 'text = "heritage=external-dns,' || fail "the ownership record isn't clean text: $(lookup k8s.a.app.example.com TXT)"
 pass "ownership records are served without stray quotes"
 
 # A record someone adds by hand must survive ExternalDNS changing the same name.
@@ -174,6 +176,7 @@ sync
 expect app.example.com "A 192.0.2.7, TXT by hand"
 expect alias.example.com "A 192.0.2.8"
 expect ingress.example.com ""
+expect example.com ""
 expect '*.wild.example.com' ""
 expect fixed.example.com "A 192.0.2.99"
 sync

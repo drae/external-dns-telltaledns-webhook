@@ -49,7 +49,8 @@ spec:
     policy: sync
     registry: txt
     txtOwnerId: my-cluster
-    txtPrefix: k8s.
+    # The type as a label of its own keeps the ownership record of example.com inside example.com.
+    txtPrefix: k8s.%{record_type}.
     sources:
       - gateway-httproute
       - service

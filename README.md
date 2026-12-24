@@ -12,12 +12,18 @@ The webhook runs as a sidecar of the official ExternalDNS Helm chart, so it has 
 [`examples/flux`](examples/flux) has a complete Flux setup. Images are published as
 `ghcr.io/drae/external-dns-telltaledns-webhook`, for amd64 and arm64.
 
-It needs a TelltaleDNS API token of kind `agent` with the scopes `config:read` and `config:write:records`.
-Create it with `POST /api/v1/tokens`:
+It needs a TelltaleDNS API token of kind `agent` with the scopes `config:read` and `config:write:records`. Create it
+under **Settings → API tokens**, or signed in as an administrator with `POST /api/v1/tokens`:
 
 ```json
 {"name": "external-dns", "kind": "agent", "scopes": ["config:read", "config:write:records"]}
 ```
+
+The token can change any local name: `DOMAIN_FILTER` is a limit of this webhook, not of the token. TelltaleDNS serves
+its API over plain HTTP unless you turn on TLS. With a self-signed certificate, set `TELLTALE_CA_FILE`.
+
+TelltaleDNS keeps the records, users and tokens made through its API in its `data_dir`. Put that on persistent storage.
+On OpenWrt the default is in RAM.
 
 ## Settings
 
@@ -44,8 +50,9 @@ All settings are environment variables. Set `TELLTALE_URL`, and one of `TELLTALE
 
 - Supported types are A, AAAA, CNAME, MX, PTR, SRV and TXT. For types other than A, AAAA and CNAME, add
   `managedRecordTypes` to the chart values.
-- Use the `txt` registry with a `txtPrefix`. Without the prefix, a CNAME and its ownership record can share a name,
-  which DNS doesn't allow.
+- Use the `txt` registry with `txtPrefix: k8s.%{record_type}.`. Without a prefix, a CNAME and its ownership record can
+  share a name, which DNS doesn't allow. With a prefix such as `k8s.`, the ownership record of `example.com` itself is
+  `k8s.a-example.com`. A `DOMAIN_FILTER` of `example.com` leaves that out, so ExternalDNS would never remove the record.
 - Records defined in TelltaleDNS's config files are never changed. Other record types on a managed name are kept.
 - TelltaleDNS limits how fast it accepts writes. A sync stops after 12 seconds, because ExternalDNS gives up after
   15, and the next one continues. ExternalDNS logs an error for each unfinished round, which is normal for a large
