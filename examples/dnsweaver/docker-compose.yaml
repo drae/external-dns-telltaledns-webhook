@@ -1,0 +1,34 @@
+---
+# Names the containers of this host that have a Traefik Host() rule.
+services:
+  dnsweaver:
+    image: ghcr.io/maxfield-allison/dnsweaver:v3.6.1
+    restart: unless-stopped
+    environment:
+      - DNSWEAVER_INSTANCE_ID=docker-host-1 # Different on every host
+      - DNSWEAVER_SOURCES=traefik
+      - DNSWEAVER_INSTANCES=telltaledns
+      - DNSWEAVER_TELLTALEDNS_TYPE=webhook
+      - DNSWEAVER_TELLTALEDNS_URL=http://telltaledns-webhook:8888
+      - DNSWEAVER_TELLTALEDNS_RECORD_TYPE=A
+      - DNSWEAVER_TELLTALEDNS_TARGET=192.0.2.10
+      - DNSWEAVER_TELLTALEDNS_DOMAINS=*.example.com
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  telltaledns-webhook:
+    image: ghcr.io/drae/external-dns-telltaledns-webhook:v0.2.0
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    environment:
+      - MODE=dnsweaver
+      - DNSWEAVER_TARGETS=192.0.2.10
+      - WEBHOOK_ADDR=:8888
+      - DOMAIN_FILTER=example.com
+      - TELLTALE_URL=https://192.0.2.1:8053
+      - TELLTALE_TOKEN=${TELLTALE_TOKEN}
+      - TELLTALE_CA_FILE=/ca.crt
+    volumes:
+      - ./telltaledns-ca.crt:/ca.crt:ro

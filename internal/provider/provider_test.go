@@ -121,6 +121,7 @@ func setup(t *testing.T, domains ...string) (*fakeTelltale, *Provider) {
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 	client, err := telltale.New(telltale.Options{
+		Reason:     "test",
 		URL:        srv.URL,
 		Token:      func() (string, error) { return "secret", nil },
 		HTTPClient: srv.Client(),
@@ -405,8 +406,33 @@ func TestNormalizeValue(t *testing.T) {
 		{"TXT", `"`, `"`},
 		{"TXT", "Plain Text", "Plain Text"},
 	} {
-		if got := normalizeValue(tc.recordType, tc.in); got != tc.want {
+		if got := NormalizeValue(tc.recordType, tc.in); got != tc.want {
 			t.Errorf("%s %q: got %q, want %q", tc.recordType, tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestEdit(t *testing.T) {
+	set := func([]telltale.Record) ([]telltale.Record, error) {
+		return []telltale.Record{{Type: "A", Value: "192.0.2.10"}}, nil
+	}
+	fake, p := setup(t, "example.com")
+	fake.set("fixed.example.com", telltale.SourceFile, telltale.Record{Type: "A", Value: "192.0.2.99"})
+	fake.set("other.example.org", "api", telltale.Record{Type: "A", Value: "192.0.2.99"})
+	if err := p.Edit(t.Context(), "App.example.com.", set); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.get("app.example.com"); !slices.Equal(got, []string{"A 192.0.2.10"}) {
+		t.Errorf("got %v", got)
+	}
+	if err := p.Edit(t.Context(), "fixed.example.com", set); !errors.Is(err, ErrReadOnly) {
+		t.Errorf("a name from a config file: %v", err)
+	}
+	if err := p.Edit(t.Context(), "other.example.org", set); !errors.Is(err, ErrOutsideFilter) {
+		t.Errorf("a name outside the filter: %v", err)
+	}
+	names, err := p.Names(t.Context())
+	if err != nil || len(names) != 2 {
+		t.Errorf("got %v, %v", names, err)
 	}
 }
