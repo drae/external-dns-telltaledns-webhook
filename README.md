@@ -1,0 +1,63 @@
+# ExternalDNS webhook for TelltaleDNS
+
+Lets [ExternalDNS](https://github.com/kubernetes-sigs/external-dns) manage the local records of a
+[TelltaleDNS](https://github.com/paimonsoror/telltaledns) server through its REST API. TelltaleDNS can run
+anywhere the cluster can reach. Nothing has to run on it besides TelltaleDNS itself.
+
+Tested with ExternalDNS 0.24.0 and TelltaleDNS 0.14.0.
+
+## Install
+
+The webhook runs as a sidecar of the official ExternalDNS Helm chart, so it has no chart of its own.
+[`examples/flux`](examples/flux) has a complete Flux setup. Images are published as
+`ghcr.io/drae/external-dns-telltaledns-webhook`, for amd64 and arm64.
+
+It needs a TelltaleDNS API token of kind `agent` with the scopes `config:read` and `config:write:records`.
+Create it with `POST /api/v1/tokens`:
+
+```json
+{"name": "external-dns", "kind": "agent", "scopes": ["config:read", "config:write:records"]}
+```
+
+## Settings
+
+All settings are environment variables. Set `TELLTALE_URL`, and one of `TELLTALE_TOKEN` and `TELLTALE_TOKEN_FILE`.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `TELLTALE_URL` | | Root of the TelltaleDNS web UI, such as `http://192.0.2.1:8053` |
+| `TELLTALE_TOKEN` | | The API token |
+| `TELLTALE_TOKEN_FILE` | | A file with the token, read again for every request |
+| `TELLTALE_CA_FILE` | | Extra CA certificates in PEM format |
+| `TELLTALE_TLS_SKIP_VERIFY` | `false` | Accept any certificate |
+| `TELLTALE_TIMEOUT` | `10s` | Limit for one API request |
+| `DOMAIN_FILTER` | | Comma-separated domains to manage. Empty means all |
+| `EXCLUDE_DOMAIN_FILTER` | | Comma-separated domains to leave out |
+| `REGEX_DOMAIN_FILTER`, `REGEX_DOMAIN_EXCLUSION` | | The same as regular expressions, instead of the lists |
+| `DRY_RUN` | `false` | TelltaleDNS checks changes but doesn't apply them |
+| `LOG_LEVEL` | `info` | |
+| `LOG_FORMAT` | `text` | `text` or `json` |
+| `WEBHOOK_ADDR` | `127.0.0.1:8888` | Where ExternalDNS connects. It has no authentication |
+| `METRICS_ADDR` | `:8080` | Serves `/healthz`, `/readyz` and `/metrics` |
+
+## Behaviour
+
+- Supported types are A, AAAA, CNAME, MX, PTR, SRV and TXT. For types other than A, AAAA and CNAME, add
+  `managedRecordTypes` to the chart values.
+- Use the `txt` registry with a `txtPrefix`. Without the prefix, a CNAME and its ownership record can share a name,
+  which DNS doesn't allow.
+- Records defined in TelltaleDNS's config files are never changed. Other record types on a managed name are kept.
+- TelltaleDNS limits how fast it accepts writes. A sync stops after 12 seconds, because ExternalDNS gives up after
+  15, and the next one continues. ExternalDNS logs an error for each unfinished round, which is normal for a large
+  first sync.
+
+## Development
+
+`make test`, `make lint` and `make e2e`. The last one needs Docker, and runs the real ExternalDNS and TelltaleDNS.
+[mise](https://mise.jdx.dev) installs the tools.
+
+Pushing a tag such as `v0.1.0` runs all checks, publishes the image and creates a GitHub release.
+
+## License
+
+[MIT](LICENSE)

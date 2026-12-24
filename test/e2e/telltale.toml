@@ -1,0 +1,16 @@
+config_version = 1
+
+[[upstream]]
+name = "cloudflare"
+url = "tls://1.1.1.1:853"
+tls_server_name = "cloudflare-dns.com"
+
+[[upstream_group]]
+name = "default"
+members = ["cloudflare"]
+
+# A name ExternalDNS must never touch.
+[[record]]
+name = "fixed.example.com"
+type = "A"
+value = "192.0.2.99"

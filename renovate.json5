@@ -1,0 +1,21 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended", "helpers:pinGitHubActionDigests", ":semanticCommits"],
+  postUpdateOptions: ["gomodTidy"],
+  customManagers: [
+    {
+      customType: "regex",
+      description: "Images the end-to-end test runs",
+      managerFilePatterns: ["/^test/e2e/run\\.sh$/"],
+      matchStrings: ["# renovate: datasource=(?<datasource>\\S+)\\n\\w+=\\$\\{\\w+:-(?<depName>[^:}]+):(?<currentValue>[^}]+)\\}"],
+    },
+    {
+      customType: "regex",
+      description: "The linter version in CI",
+      managerFilePatterns: ["/^\\.github/workflows/ci\\.yaml$/"],
+      matchStrings: ["golangci-lint-action@[^\\n]+\\n\\s+with:\\n\\s+version: (?<currentValue>\\S+)"],
+      depNameTemplate: "golangci/golangci-lint",
+      datasourceTemplate: "github-releases",
+    },
+  ],
+}
