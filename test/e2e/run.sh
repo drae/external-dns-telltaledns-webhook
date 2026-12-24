@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# End-to-end test: ExternalDNS -> this webhook -> TelltaleDNS, all real, in Docker.
+# End-to-end test: ExternalDNS or DNSWeaver -> this webhook -> TelltaleDNS, all real, in Docker.
 # Needs docker, curl, jq and go, and IMAGE set to the webhook image to test.
-# Usage: run.sh [records|limits]. Without an argument both run, side by side.
+# Usage: run.sh [records|limits|dnsweaver]. Without an argument all run, side by side.
 set -euo pipefail
 
 if [ $# -eq 0 ]; then
-  log=$(mktemp)
-  "$0" limits >"$log" 2>&1 & limits=$!
+  logs=$(mktemp -d)
+  "$0" limits >"$logs/limits" 2>&1 & limits=$!
+  "$0" dnsweaver >"$logs/dnsweaver" 2>&1 & dnsweaver=$!
   status=0
   "$0" records || status=1
   wait "$limits" || status=1
-  cat "$log"; rm -f "$log"
+  wait "$dnsweaver" || status=1
+  cat "$logs"/*; rm -rf "$logs"
   exit "$status"
 fi
 
@@ -19,6 +21,8 @@ fi
 TELLTALE_IMAGE=${TELLTALE_IMAGE:-ghcr.io/paimonsoror/telltale:0.14.0}
 # renovate: datasource=docker
 EXTERNAL_DNS_IMAGE=${EXTERNAL_DNS_IMAGE:-registry.k8s.io/external-dns/external-dns:v0.24.0}
+# renovate: datasource=docker
+DNSWEAVER_IMAGE=${DNSWEAVER_IMAGE:-ghcr.io/maxfield-allison/dnsweaver:v3.6.1}
 # renovate: datasource=docker
 BUSYBOX_IMAGE=${BUSYBOX_IMAGE:-busybox:1.37}
 
@@ -32,15 +36,18 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- webhook log"; docker logs "$id-webhook" 2>&1 | tail -40 || true
+    for host in a b; do docker logs "$id-dnsweaver-$host" 2>&1 | tail -30 || true; done
     echo "--- telltale log"; docker logs "$id-telltale" 2>&1 | tail -15 || true
   fi
-  docker rm -f "$id-source" "$id-webhook" "$id-telltale" >/dev/null 2>&1 || true
+  docker ps -aq --filter "name=^$id-" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker network rm "$id" >/dev/null 2>&1 || true
   rm -rf "$work"
   exit "$status"
 }
 trap cleanup EXIT
 
+# Reads all of its input, so that the command before the pipe never fails on a closed one.
+has() { grep -- "$1" >/dev/null; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok   $*"; }
 retry() { for _ in $(seq 40); do "$@" >/dev/null 2>&1 && return 0; sleep 0.5; done; fail "gave up waiting for: $*"; }
@@ -93,6 +100,74 @@ records() {
 expect() { local got; got=$(records "$1"); [ "$got" = "$2" ] || fail "$1 has [$got], want [$2]"; pass "$1 has [$2]"; }
 lookup() { docker run --rm --network "$id" "$BUSYBOX_IMAGE" nslookup "-type=$2" "$1" telltale 2>&1 || true; }
 
+if [ "$scenario" = dnsweaver ]; then
+# Two Docker hosts, a and b, that share one TelltaleDNS. Each has its own DNSWeaver and webhook.
+domain=$scenario-$$.example.com # Other containers on this machine must not match.
+start_host() { # name, address
+  docker run -d --name "$id-hook-$1" --network "$id" --network-alias "hook-$1" --read-only --cap-drop ALL \
+    -e MODE=dnsweaver -e DNSWEAVER_TARGETS="$2" -e WEBHOOK_ADDR=:8888 -e DOMAIN_FILTER=example.com \
+    -e TELLTALE_URL=http://telltale:8053 -e TELLTALE_TOKEN="$token" "$IMAGE" >/dev/null
+  docker run -d --name "$id-dnsweaver-$1" --network "$id" -v /var/run/docker.sock:/var/run/docker.sock:ro \
+    -e DNSWEAVER_INSTANCE_ID="host-$1" -e DNSWEAVER_SOURCES=traefik -e DNSWEAVER_RECONCILE_INTERVAL=2s \
+    -e DNSWEAVER_INSTANCES=telltale -e DNSWEAVER_TELLTALE_TYPE=webhook -e DNSWEAVER_TELLTALE_URL="http://hook-$1:8888" \
+    -e DNSWEAVER_TELLTALE_RECORD_TYPE=A -e DNSWEAVER_TELLTALE_TARGET="$2" -e DNSWEAVER_TELLTALE_DOMAINS="*.$1.$domain" \
+    "$DNSWEAVER_IMAGE" >/dev/null
+}
+start_app() { # name, hostname
+  docker run -d --name "$id-app-$1" --network none --label traefik.enable=true \
+    --label "traefik.http.routers.$1.rule=Host(\`$2\`)" "$BUSYBOX_IMAGE" sleep 600 >/dev/null
+}
+is() { [ "$(records "$1")" = "$2" ]; }
+eventually() { for _ in $(seq 60); do is "$1" "$2" && { pass "$1 has [$2]"; return; }; sleep 0.5; done; expect "$1" "$2"; }
+put() {
+  curl -sf -o /dev/null -X PUT -b "$work/jar" -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' \
+    "$api/records/$1" -d "{\"records\":[{\"type\":\"A\",\"value\":\"$2\"}]}"
+}
+
+put "taken.a.$domain" 192.0.2.50
+start_app one "one.a.$domain"; start_app two "two.a.$domain"; start_app three "three.a.$domain"
+start_app taken "taken.a.$domain"; start_app other "other.b.$domain"
+start_host a 192.0.2.10
+start_host b 192.0.2.20
+eventually "one.a.$domain" "A 192.0.2.10"
+eventually "two.a.$domain" "A 192.0.2.10"
+eventually "three.a.$domain" "A 192.0.2.10"
+eventually "other.b.$domain" "A 192.0.2.20"
+records "_dnsweaver.other.b.$domain" | has instance=host-b || fail "host b didn't mark its name"
+lookup "one.a.$domain" A | has 192.0.2.10 || fail "one.a.$domain doesn't resolve"
+pass "a new container's name resolves"
+
+docker rm -f "$id-app-one" >/dev/null
+eventually "one.a.$domain" ""
+eventually "_dnsweaver.one.a.$domain" ""
+expect "two.a.$domain" "A 192.0.2.10"
+
+docker stop -t 5 "$id-dnsweaver-a" >/dev/null
+docker rm -f "$id-app-two" >/dev/null
+docker start "$id-dnsweaver-a" >/dev/null
+eventually "two.a.$domain" ""
+pass "a container removed while DNSWeaver was down is cleaned up"
+
+expect "taken.a.$domain" "A 192.0.2.50"
+expect "three.a.$domain" "A 192.0.2.10"
+expect "other.b.$domain" "A 192.0.2.20"
+pass "names of others are left alone"
+
+before=$(version)
+sleep 5
+[ "$(version)" = "$before" ] || fail "DNSWeaver keeps changing records when nothing happened"
+pass "nothing is written when nothing changed"
+
+docker stop -t 5 "$id-telltale" >/dev/null 2>&1; sleep 3
+[ "$(docker inspect -f '{{.State.Running}}' "$id-hook-a" "$id-dnsweaver-a" | sort -u)" = true ] || fail "something exited while TelltaleDNS was down"
+pass "nothing exits while TelltaleDNS is down"
+
+if docker logs "$id-hook-b" 2>&1 | has Deleted; then fail "host b deleted something"; fi
+pass "host b deleted nothing"
+echo "PASS $scenario"
+exit 0
+fi
+
 if [ "$scenario" = limits ]; then
 start_webhook
 # More names than TelltaleDNS accepts at once. A sync must stop before ExternalDNS
@@ -133,7 +208,7 @@ before=$(version)
 start_webhook -e DRY_RUN=true
 pass "ready with an agent token limited to records"
 sync
-docker logs "$id-webhook" 2>&1 | grep -q "Set app.example.com" || fail "the dry run planned nothing"
+docker logs "$id-webhook" 2>&1 | has "Set app.example.com" || fail "the dry run planned nothing"
 [ "$(version)" = "$before" ] || fail "the dry run changed the TelltaleDNS configuration"
 expect app.example.com ""
 pass "a dry run changes nothing"
@@ -155,11 +230,11 @@ unchanged "the second sync wasn't empty"
 [ "$(version)" = "$before" ] || fail "the second sync changed the TelltaleDNS configuration"
 pass "the second sync changes nothing"
 
-lookup alias.example.com A | grep -q 192.0.2.31 || fail "alias.example.com doesn't lead to ingress.example.com's address"
+lookup alias.example.com A | has 192.0.2.31 || fail "alias.example.com doesn't lead to ingress.example.com's address"
 pass "a CNAME to another local name resolves"
-lookup x.wild.example.com A | grep -q 192.0.2.3 || fail "the wildcard doesn't answer"
+lookup x.wild.example.com A | has 192.0.2.3 || fail "the wildcard doesn't answer"
 pass "a wildcard answers"
-lookup k8s.a.app.example.com TXT | grep -q 'text = "heritage=external-dns,' || fail "the ownership record isn't clean text: $(lookup k8s.a.app.example.com TXT)"
+lookup k8s.a.app.example.com TXT | has 'text = "heritage=external-dns,' || fail "the ownership record isn't clean text: $(lookup k8s.a.app.example.com TXT)"
 pass "ownership records are served without stray quotes"
 
 # A record someone adds by hand must survive ExternalDNS changing the same name.

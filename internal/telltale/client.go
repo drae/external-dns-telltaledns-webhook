@@ -23,7 +23,6 @@ const (
 
 	// reasonHeader ends up in the TelltaleDNS audit log. Agent tokens must send it.
 	reasonHeader = "X-Telltale-Reason"
-	reason       = "ExternalDNS sync"
 
 	maxResponseBytes = 32 << 20
 	maxErrorBytes    = 64 << 10
@@ -94,6 +93,7 @@ type Client struct {
 	token   func() (string, error)
 	http    *http.Client
 	dryRun  bool
+	reason  string
 	observe Observer
 }
 
@@ -107,6 +107,8 @@ type Options struct {
 	HTTPClient *http.Client
 	// DryRun asks TelltaleDNS to validate changes without applying them.
 	DryRun bool
+	// Reason explains the changes in the TelltaleDNS audit log.
+	Reason string
 	// Observer may be nil.
 	Observer Observer
 }
@@ -120,14 +122,14 @@ func New(opts Options) (*Client, error) {
 	if (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 		return nil, fmt.Errorf("invalid TelltaleDNS URL %q: expected http://host:port or https://host:port", opts.URL)
 	}
-	if opts.Token == nil || opts.HTTPClient == nil {
-		return nil, errors.New("a token and an HTTP client are required")
+	if opts.Token == nil || opts.HTTPClient == nil || opts.Reason == "" {
+		return nil, errors.New("a token, an HTTP client and a reason are required")
 	}
 	observe := opts.Observer
 	if observe == nil {
 		observe = func(string, int, time.Duration) {}
 	}
-	return &Client{base: base, token: opts.Token, http: opts.HTTPClient, dryRun: opts.DryRun, observe: observe}, nil
+	return &Client{base: base, token: opts.Token, http: opts.HTTPClient, dryRun: opts.DryRun, reason: opts.Reason, observe: observe}, nil
 }
 
 // List returns every local name and the configuration version they belong to.
@@ -174,7 +176,7 @@ func (c *Client) do(ctx context.Context, method, name, version string, body []by
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	if write {
-		req.Header.Set(reasonHeader, reason)
+		req.Header.Set(reasonHeader, c.reason)
 		if version != "" {
 			req.Header.Set("If-Match", version)
 		}

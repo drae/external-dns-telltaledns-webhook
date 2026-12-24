@@ -25,9 +25,9 @@ func normalizeName(name string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
 }
 
-// normalizeValue gives a record value one spelling, so that a value read back
-// from TelltaleDNS equals the one ExternalDNS asked for.
-func normalizeValue(recordType, value string) string {
+// NormalizeValue gives a record value one spelling, so that a value read back
+// from TelltaleDNS equals the one that was asked for.
+func NormalizeValue(recordType, value string) string {
 	switch recordType {
 	case endpoint.RecordTypeA, endpoint.RecordTypeAAAA:
 		if addr, err := netip.ParseAddr(value); err == nil {
@@ -68,7 +68,7 @@ func unquote(value string) string {
 func normalizeTargets(recordType string, targets []string) []string {
 	out := make([]string, 0, len(targets))
 	for _, target := range targets {
-		out = append(out, normalizeValue(recordType, target))
+		out = append(out, NormalizeValue(recordType, target))
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

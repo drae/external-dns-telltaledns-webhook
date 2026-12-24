@@ -29,6 +29,12 @@ const (
 	maxRetryDelay = 10 * time.Second
 )
 
+// ErrReadOnly means a name is defined in the TelltaleDNS config files.
+var ErrReadOnly = errors.New("defined in the TelltaleDNS config files")
+
+// ErrOutsideFilter means a name isn't one this provider manages.
+var ErrOutsideFilter = errors.New("outside the domain filter")
+
 // errOutOfTime means a sync has to stop before it's finished.
 var errOutOfTime = errors.New("out of time")
 
@@ -111,11 +117,20 @@ type change struct {
 	name   string
 	remove map[string]bool
 	add    map[string][]telltale.Record
+	// edit replaces remove and add when it's set.
+	edit EditFunc
 }
+
+// EditFunc turns the records a name has into the ones it should have. It may
+// run more than once, and an error leaves the name as it is.
+type EditFunc func(current []telltale.Record) ([]telltale.Record, error)
 
 // apply returns the records the name should have. Types the change doesn't
 // mention are kept, whoever made them.
-func (c *change) apply(current []telltale.Record) []telltale.Record {
+func (c *change) apply(current []telltale.Record) ([]telltale.Record, error) {
+	if c.edit != nil {
+		return c.edit(current)
+	}
 	var out []telltale.Record
 	for _, record := range current {
 		recordType := strings.ToUpper(record.Type)
@@ -126,7 +141,7 @@ func (c *change) apply(current []telltale.Record) []telltale.Record {
 	for _, recordType := range supported {
 		out = append(out, c.add[recordType]...)
 	}
-	return out
+	return out, nil
 }
 
 // order sorts changes so that an interrupted sync never leaves a record
@@ -244,6 +259,10 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 	todo := p.group(changes)
 	for i, c := range todo {
 		err := p.applyOne(ctx, current, c)
+		if errors.Is(err, ErrReadOnly) {
+			log.Warnf("Skipping %s: it's %v", c.name, err)
+			continue
+		}
 		if err == nil {
 			continue
 		}
@@ -258,6 +277,34 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 		}
 	}
 	return errors.Join(failed...)
+}
+
+// Names returns the local names that match the domain filter.
+func (p *Provider) Names(ctx context.Context) ([]telltale.Name, error) {
+	ctx, cancel := context.WithTimeout(ctx, applyTimeout)
+	defer cancel()
+	names, _, err := p.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(names, func(n telltale.Name) bool { return !p.filter.Match(normalizeName(n.Name)) }), nil
+}
+
+// Edit changes the records of one name.
+func (p *Provider) Edit(ctx context.Context, name string, edit EditFunc) error {
+	name = normalizeName(name)
+	if name == "" || !p.filter.Match(name) {
+		return ErrOutsideFilter
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, applyTimeout)
+	defer cancel()
+	current, err := p.load(ctx)
+	if err != nil {
+		return err
+	}
+	return p.applyOne(ctx, current, &change{name: name, edit: edit})
 }
 
 func (p *Provider) applyOne(ctx context.Context, current *state, c *change) error {
@@ -290,12 +337,13 @@ func (p *Provider) applyOne(ctx context.Context, current *state, c *change) erro
 func (p *Provider) write(ctx context.Context, current *state, c *change) error {
 	existing, exists := current.names[c.name]
 	if exists && existing.ReadOnly() {
-		log.Warnf("Skipping %s: it's defined in the TelltaleDNS config files", c.name)
-		return nil
+		return ErrReadOnly
 	}
-	wanted := c.apply(existing.Records)
+	wanted, err := c.apply(existing.Records)
+	if err != nil {
+		return err
+	}
 	var version string
-	var err error
 	switch {
 	case len(wanted) == 0 && !exists, exists && sameRecords(existing.Records, wanted):
 		return nil

@@ -17,6 +17,7 @@ func newClient(t *testing.T, dryRun bool, handler http.HandlerFunc) *Client {
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	client, err := New(Options{
+		Reason: "test",
 		URL:    srv.URL + "/",
 		Token:  func() (string, error) { return "secret", nil },
 		DryRun: dryRun,
@@ -133,7 +134,7 @@ func TestErrors(t *testing.T) {
 
 func TestNewRejectsBadURLs(t *testing.T) {
 	for _, url := range []string{"", "192.0.2.1:8053", "ftp://192.0.2.1", "http://"} {
-		if _, err := New(Options{URL: url, Token: func() (string, error) { return "", nil }, HTTPClient: http.DefaultClient}); err == nil {
+		if _, err := New(Options{Reason: "test", URL: url, Token: func() (string, error) { return "", nil }, HTTPClient: http.DefaultClient}); err == nil {
 			t.Errorf("%q was accepted", url)
 		}
 	}

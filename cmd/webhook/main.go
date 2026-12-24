@@ -1,4 +1,4 @@
-// Command webhook is an ExternalDNS webhook provider for TelltaleDNS.
+// Command webhook lets ExternalDNS or DNSWeaver manage TelltaleDNS records.
 package main
 
 import (
@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/drae/external-dns-telltaledns-webhook/internal/dnsweaver"
 	"github.com/drae/external-dns-telltaledns-webhook/internal/provider"
 	"github.com/drae/external-dns-telltaledns-webhook/internal/server"
 	"github.com/drae/external-dns-telltaledns-webhook/internal/telltale"
@@ -46,7 +47,7 @@ func run() error {
 	if cfg.logJSON {
 		log.SetFormatter(&log.JSONFormatter{})
 	}
-	log.Infof("external-dns-telltaledns-webhook %s, managing %s", version, cfg.url)
+	log.Infof("external-dns-telltaledns-webhook %s for %s, managing %s", version, cfg.mode, cfg.url)
 	if cfg.dryRun {
 		log.Warn("Dry run: TelltaleDNS checks the changes but doesn't apply them")
 	}
@@ -57,16 +58,23 @@ func run() error {
 		Token:      cfg.token,
 		HTTPClient: cfg.httpClient,
 		DryRun:     cfg.dryRun,
+		Reason:     cfg.mode + " sync",
 		Observer:   metrics(registry),
 	})
 	if err != nil {
 		return err
 	}
 
+	records := provider.New(client, cfg.filter)
+	webhook := server.Webhook(records)
+	if cfg.mode == modeDNSWeaver {
+		webhook = dnsweaver.New(records, cfg.targets)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return server.Run(ctx, map[string]http.Handler{
-		cfg.webhookAddr: server.Webhook(provider.New(client, cfg.filter)),
+		cfg.webhookAddr: webhook,
 		cfg.opsAddr: server.Ops(registry, func(ctx context.Context) error {
 			_, _, err := client.List(ctx)
 			if telltale.StatusOf(err) == http.StatusTooManyRequests {

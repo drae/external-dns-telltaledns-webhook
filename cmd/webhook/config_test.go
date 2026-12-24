@@ -72,3 +72,17 @@ func TestEveryProblemIsReported(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSWeaverNeedsTargets(t *testing.T) {
+	base := []string{"TELLTALE_URL", "http://h", "TELLTALE_TOKEN", "t", "MODE", "dnsweaver"}
+	if _, err := loadConfig(env(base...)); err == nil || !strings.Contains(err.Error(), "DNSWEAVER_TARGETS") {
+		t.Errorf("got %v", err)
+	}
+	cfg, err := loadConfig(env(append(base, "DNSWEAVER_TARGETS", "192.0.2.10")...))
+	if err != nil || cfg.mode != modeDNSWeaver || len(cfg.targets) != 1 {
+		t.Errorf("got %+v, %v", cfg, err)
+	}
+	if _, err := loadConfig(env("TELLTALE_URL", "http://h", "TELLTALE_TOKEN", "t", "MODE", "other")); err == nil {
+		t.Error("an unknown mode was accepted")
+	}
+}

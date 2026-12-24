@@ -16,7 +16,15 @@ import (
 	"sigs.k8s.io/external-dns/endpoint"
 )
 
+// Who the webhook works for.
+const (
+	modeExternalDNS = "external-dns"
+	modeDNSWeaver   = "dnsweaver"
+)
+
 type config struct {
+	mode        string
+	targets     []string
 	url         string
 	token       func() (string, error)
 	httpClient  *http.Client
@@ -33,6 +41,8 @@ type config struct {
 func loadConfig(getenv func(string) string) (*config, error) {
 	env := &reader{getenv: getenv}
 	cfg := &config{
+		mode:        env.str("MODE", modeExternalDNS),
+		targets:     env.list("DNSWEAVER_TARGETS"),
 		url:         env.str("TELLTALE_URL", ""),
 		dryRun:      env.boolean("DRY_RUN", false),
 		webhookAddr: env.str("WEBHOOK_ADDR", "127.0.0.1:8888"),
@@ -40,6 +50,16 @@ func loadConfig(getenv func(string) string) (*config, error) {
 	}
 	if cfg.url == "" {
 		env.fail("TELLTALE_URL", errors.New("required, for example http://192.0.2.1:8053"))
+	}
+
+	switch cfg.mode {
+	case modeExternalDNS:
+	case modeDNSWeaver:
+		if len(cfg.targets) == 0 {
+			env.fail("DNSWEAVER_TARGETS", errors.New("required, the addresses DNSWeaver may point names at"))
+		}
+	default:
+		env.fail("MODE", fmt.Errorf("%q is neither %s nor %s", cfg.mode, modeExternalDNS, modeDNSWeaver))
 	}
 
 	token, tokenFile := env.str("TELLTALE_TOKEN", ""), env.str("TELLTALE_TOKEN_FILE", "")
